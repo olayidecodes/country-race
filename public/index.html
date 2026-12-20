@@ -114,7 +114,55 @@ body.obs::before { display: none; }
 }
 .banner-wins  { font-size: 16px; color: #ffd84d; font-weight: 700; }
 .banner-next  { font-size: 12px; color: rgba(255,255,255,.5); margin-top: 10px; }
+
+/* ── 3D view ───────────────────────────────────────────── */
+body.view3d { background: #060d1a; }
+body.view3d::before { display: none; }
+body.view3d #scene { display: none; }
+body.view3d #ticker { position: absolute; left: 0; right: 0; bottom: 0; }
+body.view3d #lanes { position: absolute; inset: 0; }
+body.view3d .topbar { background: linear-gradient(180deg, rgba(0,0,0,.65), rgba(0,0,0,.25)); border-bottom: 0; }
+/* winner banner sits low so the orbiting camera stays visible */
+body.view3d #banner { background: linear-gradient(0deg, rgba(0,0,0,.75) 0%, rgba(0,0,0,0) 55%); backdrop-filter: none; place-items: end center; padding-bottom: 100px; }
+body.view3d .banner-flag { font-size: 48px; }
+body.view3d .banner-crown { font-size: 36px; }
+body.view3d .banner-name { font-size: 28px; margin: 4px 0 2px; }
+.r3d-vignette { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%); }
+.r3d-flash { position: absolute; inset: 0; background: #fff; opacity: 0; }
+.r3d-photo {
+  position: absolute; left: 50%; top: 18%; transform: translateX(-50%) scale(.8); opacity: 0;
+  font: 900 26px system-ui, sans-serif; letter-spacing: 4px; color: #fff; white-space: nowrap;
+  padding: 6px 16px; border: 3px solid #fff; background: rgba(0,0,0,.55);
+  transition: opacity .2s, transform .25s;
+}
+.r3d-photo.show { opacity: 1; transform: translateX(-50%) scale(1); }
+.r3d-board { position: absolute; left: 8px; top: 50px; width: 156px; }
+.r3d-row {
+  position: absolute; left: 0; top: 0; width: 100%; height: 17px;
+  display: flex; align-items: center; gap: 4px; padding: 0 6px 0 0;
+  background: rgba(6,12,26,.66); border-left: 3px solid var(--c); border-radius: 4px; overflow: hidden;
+  font: 800 10px system-ui, sans-serif; transition: transform .45s cubic-bezier(.3,1.3,.5,1);
+}
+.r3d-row.lead { background: rgba(60,45,0,.75); box-shadow: 0 0 10px rgba(255,210,60,.35); }
+.r3d-rank { width: 14px; text-align: center; color: rgba(255,255,255,.6); }
+.r3d-row.lead .r3d-rank { color: #ffd84d; }
+.r3d-flag { font-size: 11px; }
+.r3d-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r3d-pts { color: #ffd84d; font-variant-numeric: tabular-nums; }
+.r3d-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--c); transition: width .3s; }
+.r3d-focus { position: absolute; left: 0; right: 0; top: 30%; display: flex; justify-content: center; }
+.r3d-card {
+  font: 900 20px system-ui, sans-serif; color: #fff; white-space: nowrap;
+  padding: 6px 16px; border-radius: 10px; background: rgba(6,12,26,.72);
+  border: 2px solid var(--c); box-shadow: 0 0 22px var(--c);
+  animation: cardIn .35s cubic-bezier(.34,1.56,.64,1); transition: opacity .4s, transform .4s;
+}
+.r3d-card.out { opacity: 0; transform: translateY(-14px); }
+@keyframes cardIn { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
 </style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
 </head>
 <body>
 <div id="app">
@@ -122,6 +170,7 @@ body.obs::before { display: none; }
     <div class="topbar-left">
       <span id="mode-badge" class="mode-badge" style="display:none">Demo mode</span>
       <a href="/settings.html" class="settings-btn" title="Settings">⚙</a>
+      
     </div>
     <div id="win-counts" class="win-counts"></div>
     <div class="topbar-right">
@@ -149,6 +198,9 @@ body.obs::before { display: none; }
 const params = new URLSearchParams(location.search);
 if (params.get('obs') === '1') document.body.classList.add('obs');
 const DEV = params.get('dev') === '1';
+// 3D chase-camera view is the default; ?view=2d keeps the classic side-on lanes.
+const WANT_3D = params.get('view') !== '2d';
+let R3D = null;   // set once race3d.js has loaded (falls back to 2D if WebGL fails)
 
 // ── State ─────────────────────────────────────────────────────────────
 let GOAL = 200;
@@ -603,6 +655,21 @@ function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
 
+  if (R3D) {
+    // advance the race state here, the 3D module only draws it
+    const sdt = dt * R3D.timeScale;
+    teams.forEach(t => {
+      const target = Math.min(Math.max((t.score || 0) / GOAL, 0), 1);
+      t.disp += (target - t.disp) * (1 - Math.exp(-sdt * R3D.easeRate));
+      t.boost *= Math.exp(-sdt * 1.6);
+    });
+    const order = [...teams].sort((a, b) => (b.score || 0) - (a.score || 0));
+    R3D.render(dt, order, GOAL);
+    drawConfetti(dt);
+    requestAnimationFrame(frame);
+    return;
+  }
+
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.clearRect(0, 0, CW, CH);
 
@@ -757,6 +824,7 @@ function addPoints(teamId, pts, giftEmoji, tickText) {
   t.near = t.score >= GOAL * 0.8 && t.score < GOAL;
 
   if (tickText) addTick(tickText, t.color);
+  if (R3D) R3D.gift(t, pts, giftEmoji);
 
   // floating text + sparks at the runner
   if (t._rx != null) {
@@ -779,15 +847,21 @@ function declareWinner(t) {
   document.getElementById('banner-name').textContent = t.name + ' WINS!';
   const prevW = winCounts[t.id] || 0;
   document.getElementById('banner-wins').textContent = `${prevW + 1} win${prevW + 1 !== 1 ? 's' : ''}`;
-  document.getElementById('banner').style.display = 'grid';
-  launchConfetti(t.color);
-  setTimeout(() => launchConfetti(t.color), 700);
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'roundWin', team: t.id }));
-  setTimeout(resetRound, 5000);
+  // 3D: slow-mo run to the line and a photo-finish freeze play before the banner
+  const delay = R3D ? 2200 : 0;
+  if (R3D) R3D.win(t);
+  setTimeout(() => {
+    document.getElementById('banner').style.display = 'grid';
+    launchConfetti(t.color);
+    setTimeout(() => launchConfetti(t.color), 700);
+  }, delay);
+  setTimeout(resetRound, 5000 + delay);
 }
 
 function resetRound() {
   won = false;
+  if (R3D) R3D.reset();
   document.getElementById('banner').style.display = 'none';
   teams.forEach(t => { t.score = 0; t.disp = 0; t.boost = 0; t.near = false; t.leader = false; });
   document.getElementById('ticker').innerHTML = '';
@@ -811,6 +885,7 @@ function applyConfig(msg) {
   teams.forEach(t => byId.set(t.id, t));
 
   buildLanes();
+  if (R3D) R3D.setTeams(teams);
   updateWinCounts(msg.winCounts);
 }
 
@@ -843,20 +918,28 @@ function connect() {
 connect();
 requestAnimationFrame(frame);
 
+if (WANT_3D) {
+  import('./race3d.js')
+    .then(m => m.init({ host: document.getElementById('lanes'), teamsRef: () => teams }))
+    .then(api => { R3D = api; document.body.classList.add('view3d'); })
+    .catch(err => console.warn('3D view unavailable, using 2D:', err));
+}
+
 // ── Dev panel ──────────────────────────────────────────────────────────
 function buildDevPanel() {
   let dev = document.getElementById('dev');
   if (!dev) {
     dev = document.createElement('div');
     dev.id = 'dev';
-    dev.style.cssText = 'position:fixed;left:8px;bottom:100px;display:flex;flex-wrap:wrap;gap:5px;z-index:50';
+    dev.style.cssText = 'position:fixed;left:8px;right:8px;bottom:calc(100px + env(safe-area-inset-bottom, 0px));display:flex;flex-wrap:wrap;gap:5px;z-index:50';
     document.body.appendChild(dev);
   }
-  dev.innerHTML = '';
+  dev.innerHTML = '<span style="color:#fff;font:800 11px system-ui;align-self:center;text-shadow:0 1px 3px #000">Tap to boost +25</span>';
   teams.forEach(t => {
     const b = document.createElement('button');
-    b.textContent = `${t.flag} +25`;
-    b.style.cssText = 'background:#ff2d55;color:#fff;border:0;border-radius:7px;padding:5px 11px;font-weight:700;cursor:pointer;font-size:12px';
+    b.textContent = t.flag;
+    b.title = `${t.name} +25`;
+    b.style.cssText = 'background:rgba(255,45,85,.85);color:#fff;border:0;border-radius:7px;padding:4px 7px;font-weight:700;cursor:pointer;font-size:18px';
     b.onclick = () => addPoints(t.id, 25, '🎁', `${t.flag} ${t.name} + 🎁 +25pts`);
     dev.appendChild(b);
   });
